@@ -1,0 +1,246 @@
+local TweenService=game:GetService("TweenService") local UserInputService=game:GetService("UserInputService") local RunService=game:GetService("RunService") local Lighting=game:GetService("Lighting") local Workspace=game:GetService("Workspace") local Players=game:GetService("Players") local HttpService=game:GetService("HttpService") local _okCG,_cg=pcall(function() return game:GetService("CoreGui") end) local CoreGui=(_okCG and _cg) or Players.LocalPlayer:WaitForChild("PlayerGui") local LocalPlayer=Players.LocalPlayer
+local SPACE_BG_ID="rbxassetid://10467891593"
+local function randName(prefix) local guid=HttpService:GenerateGUID(false):gsub("-","") return string.format("%s_%s",prefix,guid:sub(1,10)) end
+local RENDER_STEP_NAME=randName("R")
+local Colors={Background=Color3.fromRGB(10,5,20),Panel=Color3.fromRGB(20,10,35),Accent=Color3.fromRGB(168,85,247),AccentGlow=Color3.fromRGB(216,180,254),Text=Color3.fromRGB(255,255,255),TextDim=Color3.fromRGB(160,160,180),Stroke=Color3.fromRGB(100,50,150),ToggleOff=Color3.fromRGB(40,20,60)}
+local ScreenGui=Instance.new("ScreenGui") ScreenGui.Name=randName("S") ScreenGui.ResetOnSpawn=false ScreenGui.IgnoreGuiInset=true ScreenGui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling ScreenGui.Parent=CoreGui
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(ScreenGui) end if protect_gui then protect_gui(ScreenGui) end end)
+local genv=(typeof(getgenv)=="function" and getgenv()) or _G genv.ASTRA_GUI_REF=ScreenGui
+local Played=false local CrosshairSpinning=false local running=true local teamWhitelist={}
+local aimCfg={enabled=false,aimHead=true,fovCheck=true,fovRadius=100,showFov=true,wallCheck=true,teamCheck=true,ignoreDead=true,aimBots=true,leashDistance=600,closeRange=8,ballistic=true,bulletSpeed=836,leadTarget=true,leadDistance=10,ignoreAnimals=true,rotateCharacter=true,disableAutoRotate=true,ballisticTable={[100]=1,[200]=2,[300]=3,[400]=4,[500]=5,[600]=6,[700]=7,[800]=8,[900]=9,[1000]=10}}
+local weaponTables={} local currentWeapon=nil local defaultBallisticTable={}
+pcall(function()
+    if genv.ASTRA_BALLISTIC and type(genv.ASTRA_BALLISTIC)=="table" then for k,v in pairs(genv.ASTRA_BALLISTIC) do if aimCfg.ballisticTable[k] and type(v)=="number" then aimCfg.ballisticTable[k]=v end end end
+    if readfile then local content=readfile("AstraBallistic.json") if content and content~="" then local data=HttpService:JSONDecode(content) if type(data)=="table" then for k,v in pairs(data) do local nk=tonumber(k) if nk and aimCfg.ballisticTable[nk] and type(v)=="number" then aimCfg.ballisticTable[nk]=v end end end end end
+    if readfile then local content=readfile("AstraWeapons.json") if content and content~="" then local data=HttpService:JSONDecode(content) if type(data)=="table" then for name,tbl in pairs(data) do if type(tbl)=="table" then local cleaned={} for k,v in pairs(tbl) do local nk=tonumber(k) if nk and type(v)=="number" then cleaned[nk]=v end end weaponTables[name]=cleaned end end end end end
+end)
+for k,v in pairs(aimCfg.ballisticTable) do defaultBallisticTable[k]=v end
+local espCfg={enabled=false,corner=true,arrow=true,name=false,health=true,distance=true,chams=false,teamCheck=true,maxDist=2000,boxMini=30,boxMax=65}
+local targetHubCfg={enabled=true} local speedCfg={enabled=false,value=8.0,_task=nil,_origWS=nil} local jumpCfg={enabled=false,boost=15,_original=nil} local brightCfg={enabled=false} local handCfg={enabled=false,color=Color3.fromRGB(168,85,247),_originals={}} local chamsCfg={enabled=false,color=Color3.fromRGB(255,0,0),instances={}} local hitboxCfg={enabled=false,scale=3.0,transparency=0.5,originals={},conns={}}
+local antiLagCfg={enabled=false,conns={}}
+local ANTI_LAG_KW={"grass","foliage","bush","leaves","leaf","flower","weed","tree","plant","shrub","vine","fern","moss","cactus","decor","decoration","debris","prop","trash"}
+local PALETTE_COLORS={Color3.fromRGB(255,0,0),Color3.fromRGB(255,127,0),Color3.fromRGB(255,255,0),Color3.fromRGB(0,255,0),Color3.fromRGB(0,255,255),Color3.fromRGB(0,100,255),Color3.fromRGB(168,85,247),Color3.fromRGB(255,0,255),Color3.fromRGB(255,255,255),Color3.fromRGB(0,0,0)}
+local HAND_NAMES={"LeftHand","RightHand","Left Arm","Right Arm"}
+local TEAM_ATTR_NAMES={"Team","TeamName","TeamId","Crew","Gang","Group","Squad"}
+local ANIMAL_KEYWORDS={"dog","cat","wolf","bear","deer","horse","cow","pig","chicken","rabbit","fox","sheep","goat","lion","tiger","elephant","monkey","bird","fish","snake","boar","pet","animal"}
+local ANIMAL_LOOKUP={} for _,kw in ipairs(ANIMAL_KEYWORDS) do ANIMAL_LOOKUP[kw]=true end
+local function isAnimal(model) if not model then return false end local ok,name=pcall(function() return string.lower(model.Name) end) if not ok or not name then return false end if ANIMAL_LOOKUP[name] then return true end for token in string.gmatch(name,"[%a]+") do if ANIMAL_LOOKUP[token] then return true end end return false end
+local camera=Workspace.CurrentCamera local lockedChar=nil local botCache={} local espData={} local ballisticSteppers={} local fovCircle=nil local visibleCache={} local lastAcquireTime=0 local teamIdCache={}
+pcall(function() if Drawing and Drawing.new then fovCircle=Drawing.new("Circle") fovCircle.Thickness=1.5 fovCircle.NumSides=64 fovCircle.Radius=aimCfg.fovRadius fovCircle.Color=Color3.fromRGB(168,85,247) fovCircle.Visible=false fovCircle.Filled=false fovCircle.Transparency=0.6 end end)
+local drawingAvailable=false pcall(function() if Drawing and Drawing.new then drawingAvailable=true end end)
+
+local function safeHumanoid(model) if not model then return nil end local ok,hum=pcall(function() return model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildOfClass("Humanoid",true) end) return ok and hum or nil end
+local function safeHealth(hum) if not hum then return 0 end local ok,h=pcall(function() return hum.Health end) return (ok and type(h)=="number") and h or 0 end
+local function getCharRoot(char) if not char then return nil end local ok,r=pcall(function() return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head") or char:FindFirstChild("Torso") end) return ok and r or nil end
+local function getAimPos(char) local root=getCharRoot(char) if not root then return nil,nil end local head=char:FindFirstChild("Head") local ap=aimCfg.aimHead and (head and head.Position or (root.Position+Vector3.new(0,1.5,0))) or root.Position return ap,root end
+
+local function getTeamIdRaw(plr) if not plr then return nil end local okT,team=pcall(function() return plr.Team end) if okT and team and typeof(team)=="Instance" and team:IsA("Team") then return "team:"..team.Name end local char=plr.Character local hum=char and char:FindFirstChildOfClass("Humanoid") for _,attr in ipairs(TEAM_ATTR_NAMES) do local okP,vP=pcall(function() return plr:GetAttribute(attr) end) if okP and vP and tostring(vP)~="" then return "attrP_"..attr..":"..tostring(vP) end if char then local okC,vC=pcall(function() return char:GetAttribute(attr) end) if okC and vC and tostring(vC)~="" then return "attrC_"..attr..":"..tostring(vC) end end end return nil end
+local function getTeamId(plr) if not plr then return nil end local now=tick() local c=teamIdCache[plr] if c and (now-c.time)<0.3 then return c.id end local id=getTeamIdRaw(plr) teamIdCache[plr]={time=now,id=id} return id end
+local function isSameTeam(plr) if not plr or plr==LocalPlayer then return false end if teamWhitelist[plr.Name] then return true end local m=getTeamId(LocalPlayer) local t=getTeamId(plr) return m and t and m==t end
+local function isTeamMateForAim(plr) return aimCfg.teamCheck and isSameTeam(plr) end
+local function isTeamMateForEsp(plr) return espCfg.teamCheck and isSameTeam(plr) end
+local function isDeadTarget(hum) if not hum then return true end local hp=safeHealth(hum) local state=nil pcall(function() state=hum:GetState() end) return (state==Enum.HumanoidStateType.Dead) or (hp<=0 and state==Enum.HumanoidStateType.Physics) end
+
+local rayParams=RaycastParams.new() rayParams.FilterType=Enum.RaycastFilterType.Exclude
+local function isVisible(part,char,dist) if not aimCfg.wallCheck or not camera then return true end if dist and dist<5 then return true end if not part then return true end local now=tick() local cached=visibleCache[char] if cached and (now-cached.time)<0.1 then return cached.result end rayParams.FilterDescendantsInstances={camera,LocalPlayer.Character} local ok,result=pcall(function() return workspace:Raycast(camera.CFrame.Position,part.Position-camera.CFrame.Position,rayParams) end) local vis=(not ok or not result) or result.Instance:IsDescendantOf(char) visibleCache[char]={time=now,result=vis} return vis end
+
+local function refreshBotCache() table.clear(botCache) local scanned={} local function scan(container,depth) if depth>3 then return end local ok,children=pcall(function() return container:GetChildren() end) if not ok or not children then return end for _,obj in ipairs(children) do if obj:IsA("Model") then if not scanned[obj] then local hum=obj:FindFirstChildOfClass("Humanoid") if hum and not Players:GetPlayerFromCharacter(obj) then local r=getCharRoot(obj) if r and safeHealth(hum)>0 and not (aimCfg.ignoreAnimals and isAnimal(obj)) then scanned[obj]=true table.insert(botCache,obj) end end end scan(obj,depth+1) elseif obj:IsA("Folder") and not ({Effects=true,Debris=true,Sounds=true,Terrain=true,Camera=true})[obj.Name] then scan(obj,depth+1) end end end scan(workspace,0) end
+task.spawn(function() while running do pcall(refreshBotCache) task.wait(0.5) end end)
+
+local function calculateLift(dist) if dist<100 then return 0 end if dist>=1000 then return aimCfg.ballisticTable[1000] or 0 end local lower,upper if dist<=500 then lower=math.floor(dist/10)*10 if lower<100 then lower=100 end upper=lower+10 if upper>500 then upper=500 end else lower=math.floor(dist/100)*100 upper=lower+100 if upper>1000 then upper=1000 end end local a=aimCfg.ballisticTable[lower] or 0 local b=aimCfg.ballisticTable[upper] or 0 return upper==lower and a or a+(b-a)*((dist-lower)/(upper-lower)) end
+local function calculateAimPos(char) local basePos,root=getAimPos(char) if not basePos or not camera then return nil end local origin=camera.CFrame.Position local dist=(basePos-origin).Magnitude local result=basePos if aimCfg.leadTarget and root and dist>(aimCfg.leadDistance or 10) then local vel=nil pcall(function() vel=root.AssemblyLinearVelocity end) if not vel or vel.Magnitude<0.01 then pcall(function() vel=root.Velocity end) end if vel and vel.Magnitude>1 then local horizVel=Vector3.new(vel.X,0,vel.Z) if horizVel.Magnitude>1 then local bulletSpd=aimCfg.bulletSpeed or 836 if bulletSpd>0 then result=result+horizVel*(dist/bulletSpd) end end end end if dist>=100 and aimCfg.ballistic then result=result+Vector3.new(0,calculateLift(dist),0) end return result end
+local function acquireTarget() if not camera then return nil end local camPos=camera.CFrame.Position local center=camera.ViewportSize*0.5 local maxScreen=aimCfg.fovCheck and aimCfg.fovRadius or math.huge local nearTarget,nearDist=nil,math.huge local fovCandidates={} local function consider(char,hum) if not char or not hum or not char.Parent or not hum.Parent then return end if aimCfg.ignoreDead and isDeadTarget(hum) then return end if aimCfg.ignoreAnimals and isAnimal(char) then return end local aimPos,root=getAimPos(char) if not aimPos or not root then return end local dist=(aimPos-camPos).Magnitude if dist>aimCfg.leashDistance then return end if dist<=aimCfg.closeRange then if dist<nearDist then nearTarget,nearDist=char,dist end return end local sp,onScreen=camera:WorldToViewportPoint(aimPos) if not onScreen then return end local screenDist=(Vector2.new(sp.X,sp.Y)-center).Magnitude if screenDist>maxScreen then return end table.insert(fovCandidates,{char=char,root=root,score=screenDist,dist=dist}) end for _,plr in ipairs(Players:GetPlayers()) do if plr~=LocalPlayer and plr.Character and not isTeamMateForAim(plr) then pcall(consider,plr.Character,plr.Character:FindFirstChildOfClass("Humanoid")) end end if aimCfg.aimBots then for _,bot in ipairs(botCache) do if bot and bot.Parent then pcall(consider,bot,safeHumanoid(bot)) end end end if nearTarget then local _,root=getAimPos(nearTarget) if isVisible(nearTarget:FindFirstChild("Head") or root,nearTarget,nearDist) then return nearTarget end end table.sort(fovCandidates,function(a,b) return a.score<b.score end) for _,cand in ipairs(fovCandidates) do if isVisible(cand.char:FindFirstChild("Head") or cand.root,cand.char,cand.dist) then return cand.char end end return nil end
+
+local function findHeadPart(char) if not char then return nil end local h=char:FindFirstChild("Head") if h and h:IsA("BasePart") then return h end h=char:FindFirstChild("Head",true) return (h and h:IsA("BasePart")) and h or nil end
+local function applyHeadHitbox(char) if not char or not hitboxCfg.enabled then return end local head=findHeadPart(char) if not head then return end if not hitboxCfg.originals[head] then hitboxCfg.originals[head]={Size=head.Size,Transparency=head.Transparency} end local orig=hitboxCfg.originals[head] pcall(function() head.Size=orig.Size*hitboxCfg.scale head.Transparency=hitboxCfg.transparency end) end
+local function restoreHeadHitbox(char) local head=char and findHeadPart(char) local orig=head and hitboxCfg.originals[head] if orig then pcall(function() head.Size=orig.Size head.Transparency=orig.Transparency end) hitboxCfg.originals[head]=nil end end
+local function refreshHitboxAll() for _,plr in ipairs(Players:GetPlayers()) do if plr~=LocalPlayer and plr.Character then if hitboxCfg.enabled then applyHeadHitbox(plr.Character) else restoreHeadHitbox(plr.Character) end end end end
+Players.PlayerAdded:Connect(function(plr) plr.CharacterAdded:Connect(function(char) task.wait(0.5) if hitboxCfg.enabled then applyHeadHitbox(char) end end) end)
+
+local function createESPForPlayer(plr) if not drawingAvailable or not plr or plr==LocalPlayer or espData[plr] then return end local d={} pcall(function()
+d.cornerTL1=Drawing.new("Line") d.cornerTL1.Thickness=1.5 d.cornerTL1.Color=Color3.fromRGB(255,255,255) d.cornerTL1.Visible=false
+d.cornerTL2=Drawing.new("Line") d.cornerTL2.Thickness=1.5 d.cornerTL2.Color=Color3.fromRGB(255,255,255) d.cornerTL2.Visible=false
+d.cornerTR1=Drawing.new("Line") d.cornerTR1.Thickness=1.5 d.cornerTR1.Color=Color3.fromRGB(255,255,255) d.cornerTR1.Visible=false
+d.cornerTR2=Drawing.new("Line") d.cornerTR2.Thickness=1.5 d.cornerTR2.Color=Color3.fromRGB(255,255,255) d.cornerTR2.Visible=false
+d.cornerBL1=Drawing.new("Line") d.cornerBL1.Thickness=1.5 d.cornerBL1.Color=Color3.fromRGB(255,255,255) d.cornerBL1.Visible=false
+d.cornerBL2=Drawing.new("Line") d.cornerBL2.Thickness=1.5 d.cornerBL2.Color=Color3.fromRGB(255,255,255) d.cornerBL2.Visible=false
+d.cornerBR1=Drawing.new("Line") d.cornerBR1.Thickness=1.5 d.cornerBR1.Color=Color3.fromRGB(255,255,255) d.cornerBR1.Visible=false
+d.cornerBR2=Drawing.new("Line") d.cornerBR2.Thickness=1.5 d.cornerBR2.Color=Color3.fromRGB(255,255,255) d.cornerBR2.Visible=false
+d.arrow1=Drawing.new("Line") d.arrow1.Thickness=2 d.arrow1.Color=Color3.fromRGB(255,220,50) d.arrow1.Visible=false
+d.arrow2=Drawing.new("Line") d.arrow2.Thickness=2 d.arrow2.Color=Color3.fromRGB(255,220,50) d.arrow2.Visible=false
+d.arrow3=Drawing.new("Line") d.arrow3.Thickness=2 d.arrow3.Color=Color3.fromRGB(255,220,50) d.arrow3.Visible=false
+d.name=Drawing.new("Text") d.name.Size=13 d.name.Center=true d.name.Outline=true d.name.Color=Color3.fromRGB(255,255,255) d.name.Visible=false
+d.hpText=Drawing.new("Text") d.hpText.Size=13 d.hpText.Center=true d.hpText.Outline=true d.hpText.Color=Color3.fromRGB(255,255,255) d.hpText.Visible=false
+d.hpBarBg=Drawing.new("Square") d.hpBarBg.Thickness=0 d.hpBarBg.Filled=true d.hpBarBg.Color=Color3.fromRGB(0,0,0) d.hpBarBg.Visible=false
+d.hpBar=Drawing.new("Square") d.hpBar.Thickness=0 d.hpBar.Filled=true d.hpBar.Visible=false
+d.dist=Drawing.new("Text") d.dist.Size=11 d.dist.Center=false d.dist.Outline=true d.dist.Color=Color3.fromRGB(200,200,200) d.dist.Visible=false
+end) espData[plr]=d end
+local function removeESPForPlayer(plr) local d=espData[plr] if not d then return end for _,o in pairs(d) do if o and o.Remove then pcall(function() o:Remove() end) end end espData[plr]=nil end
+local createChams=function(char) if not char or not chamsCfg.enabled then return end if chamsCfg.instances[char] and chamsCfg.instances[char].Parent then chamsCfg.instances[char].FillColor=chamsCfg.color return end local ok,hl=pcall(function() local h=Instance.new("Highlight") h.Name="__AstraChams" h.Adornee=char h.FillColor=chamsCfg.color h.FillTransparency=0.35 h.OutlineColor=chamsCfg.color h.OutlineTransparency=0 h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop h.Parent=char return h end) if ok and hl then chamsCfg.instances[char]=hl end end
+local function refreshChamsAll() for char,hl in pairs(chamsCfg.instances) do if hl and hl.Parent then pcall(function() hl:Destroy() end) end end table.clear(chamsCfg.instances) if not chamsCfg.enabled then return end for _,plr in ipairs(Players:GetPlayers()) do if plr~=LocalPlayer and plr.Character then createChams(plr.Character) end end end
+local function hideESPCorners(d) if d.cornerTL1 then d.cornerTL1.Visible=false end if d.cornerTL2 then d.cornerTL2.Visible=false end if d.cornerTR1 then d.cornerTR1.Visible=false end if d.cornerTR2 then d.cornerTR2.Visible=false end if d.cornerBL1 then d.cornerBL1.Visible=false end if d.cornerBL2 then d.cornerBL2.Visible=false end if d.cornerBR1 then d.cornerBR1.Visible=false end if d.cornerBR2 then d.cornerBR2.Visible=false end end
+local function hideESPText(d) if d.name then d.name.Visible=false end if d.hpText then d.hpText.Visible=false end if d.hpBarBg then d.hpBarBg.Visible=false end if d.hpBar then d.hpBar.Visible=false end if d.dist then d.dist.Visible=false end end
+local function hideESPArrow(d) if d.arrow1 then d.arrow1.Visible=false end if d.arrow2 then d.arrow2.Visible=false end if d.arrow3 then d.arrow3.Visible=false end end
+local function hideESPAll(d) hideESPCorners(d) hideESPText(d) hideESPArrow(d) end
+local function showESPCorners(d,boxX,boxY,w,h) if not espCfg.corner then return end local cl=math.min(w,h)*0.25
+d.cornerTL1.Visible=true d.cornerTL1.From=Vector2.new(boxX,boxY) d.cornerTL1.To=Vector2.new(boxX+cl,boxY)
+d.cornerTL2.Visible=true d.cornerTL2.From=Vector2.new(boxX,boxY) d.cornerTL2.To=Vector2.new(boxX,boxY+cl)
+d.cornerTR1.Visible=true d.cornerTR1.From=Vector2.new(boxX+w-cl,boxY) d.cornerTR1.To=Vector2.new(boxX+w,boxY)
+d.cornerTR2.Visible=true d.cornerTR2.From=Vector2.new(boxX+w,boxY) d.cornerTR2.To=Vector2.new(boxX+w,boxY+cl)
+d.cornerBL1.Visible=true d.cornerBL1.From=Vector2.new(boxX,boxY+h) d.cornerBL1.To=Vector2.new(boxX+cl,boxY+h)
+d.cornerBL2.Visible=true d.cornerBL2.From=Vector2.new(boxX,boxY+h-cl) d.cornerBL2.To=Vector2.new(boxX,boxY+h)
+d.cornerBR1.Visible=true d.cornerBR1.From=Vector2.new(boxX+w-cl,boxY+h) d.cornerBR1.To=Vector2.new(boxX+w,boxY+h)
+d.cornerBR2.Visible=true d.cornerBR2.From=Vector2.new(boxX+w,boxY+h-cl) d.cornerBR2.To=Vector2.new(boxX+w,boxY+h) end
+local function showESPArrow(d,targetPos) if not espCfg.arrow or not camera then hideESPArrow(d) return end local camCF=camera.CFrame local toT=targetPos-camCF.Position if toT.Magnitude<0.01 then hideESPArrow(d) return end local dirU=toT.Unit local rComp=dirU:Dot(camCF.RightVector) local uComp=dirU:Dot(camCF.UpVector) local fComp=dirU:Dot(camCF.LookVector) if fComp<0 then rComp=-rComp uComp=-uComp end local angle=math.atan2(rComp,uComp) local sw=camera.ViewportSize.X local sh=camera.ViewportSize.Y local cx=sw*0.5 local cy=sh*0.5 local rad=math.min(sw,sh)*0.38 local ax=cx+math.sin(angle)*rad local ay=cy-math.cos(angle)*rad local dx=math.sin(angle) local dy=-math.cos(angle) local px=-dy local py=dx local sz=14 local tipX=ax+dx*sz*0.5 local tipY=ay+dy*sz*0.5 local bckX=ax-dx*sz*0.5 local bckY=ay-dy*sz*0.5 local lX=bckX+px*sz*0.4 local lY=bckY+py*sz*0.4 local rX=bckX-px*sz*0.4 local rY=bckY-py*sz*0.4
+d.arrow1.Visible=true d.arrow1.From=Vector2.new(tipX,tipY) d.arrow1.To=Vector2.new(lX,lY)
+d.arrow2.Visible=true d.arrow2.From=Vector2.new(tipX,tipY) d.arrow2.To=Vector2.new(rX,rY)
+d.arrow3.Visible=true d.arrow3.From=Vector2.new(lX,lY) d.arrow3.To=Vector2.new(rX,rY) end
+local function updateESP() if not drawingAvailable or not camera then return end if not espCfg.enabled then for _,d in pairs(espData) do hideESPAll(d) end return end
+for plr,d in pairs(espData) do local char=plr.Character local hum=char and char:FindFirstChildOfClass("Humanoid") local root=char and char:FindFirstChild("HumanoidRootPart") local head=char and char:FindFirstChild("Head")
+if not plr.Parent or not char or not hum or not root or hum.Health<=0 or isTeamMateForEsp(plr) then hideESPAll(d)
+else local pos=root.Position local dist=(camera.CFrame.Position-pos).Magnitude
+if dist>espCfg.maxDist then hideESPAll(d)
+else local topPos=head and (head.Position+Vector3.new(0,0.8,0)) or (pos+Vector3.new(0,3,0)) local bottomPos=pos-Vector3.new(0,3,0) local topS,topOn=camera:WorldToViewportPoint(topPos) local botS,botOn=camera:WorldToViewportPoint(bottomPos) local rootS,rootOn=camera:WorldToViewportPoint(pos)
+if topOn and botOn and rootOn and topS.Z>0 and botS.Z>0 and rootS.Z>0 then
+local h=math.clamp(math.abs(botS.Y-topS.Y),espCfg.boxMini,espCfg.boxMax*1.6) local w=math.clamp(h*0.55,espCfg.boxMini*0.55,espCfg.boxMax*0.9) local boxX=topS.X-w/2 local boxY=topS.Y
+showESPCorners(d,boxX,boxY,w,h) hideESPArrow(d)
+if d.name then d.name.Visible=espCfg.name d.name.Text=plr.Name d.name.Position=Vector2.new(topS.X,boxY-18) end
+if d.hpText then d.hpText.Visible=espCfg.health d.hpText.Text=tostring(math.floor(hum.Health)) d.hpText.Position=Vector2.new(boxX-15,boxY+h/2-6) end
+if d.hpBarBg and d.hpBar then d.hpBarBg.Visible=espCfg.health d.hpBar.Visible=espCfg.health if espCfg.health then local pct=math.clamp(hum.Health/math.max(hum.MaxHealth,1),0,1) d.hpBarBg.Size=Vector2.new(3,h) d.hpBarBg.Position=Vector2.new(boxX+w+1,boxY) local fillH=h*pct d.hpBar.Size=Vector2.new(3,fillH) d.hpBar.Position=Vector2.new(boxX+w+1,boxY+h-fillH) d.hpBar.Color=pct>0.5 and Color3.fromRGB(255*(1-(pct-0.5)*2),255,0) or Color3.fromRGB(255,255*(pct*2),0) end end
+if d.dist then d.dist.Visible=espCfg.distance d.dist.Text=tostring(math.floor(dist)).."m" d.dist.Position=Vector2.new(boxX+w+5,boxY+h-12) end
+else hideESPCorners(d) hideESPText(d) showESPArrow(d,pos) end
+end end end end
+
+local function processAntiLagObject(obj) if not obj or not obj.Parent then return end local parent=obj while parent and parent~=Workspace do if Players:GetPlayerFromCharacter(parent) or (parent:IsA("Model") and parent:FindFirstChildOfClass("Humanoid")) then return end parent=parent.Parent end if obj:IsA("ParticleEmitter") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") or obj:IsA("Beam") or obj:IsA("Trail") then pcall(function() obj.Enabled=false end) return end if obj:IsA("Texture") or obj:IsA("Decal") then pcall(function() obj:Destroy() end) return end local lower=string.lower(obj.Name) for _,kw in ipairs(ANTI_LAG_KW) do if string.find(lower,kw,1,true) then pcall(function() obj:Destroy() end) break end end end
+
+local function Create(className,properties) local obj=Instance.new(className) for k,v in pairs(properties) do pcall(function() obj[k]=v end) end return obj end
+local function AddCorner(p,r) return Create("UICorner",{CornerRadius=UDim.new(0,r),Parent=p}) end
+local function AddStroke(p,c,t,tr) return Create("UIStroke",{Color=c,Thickness=t,Transparency=tr or 0,Parent=p}) end
+local AllPalettes={} local function closeAllPalettes() for _,p in ipairs(AllPalettes) do if p and p.Parent then p.Visible=false end end end
+local function MakeDraggable(frame,dragArea,clickCallback) local dragging,dragInput,dragStart,startPos local wasDragged=false dragArea.InputBegan:Connect(function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true wasDragged=false dragStart=input.Position startPos=frame.Position input.Changed:Connect(function() if input.UserInputState==Enum.UserInputState.End then dragging=false if math.abs(input.Position.X-dragStart.X)>10 or math.abs(input.Position.Y-dragStart.Y)>10 then wasDragged=true end if clickCallback and not wasDragged then clickCallback() end end end) end end) dragArea.InputChanged:Connect(function(input) if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then dragInput=input end end) UserInputService.InputChanged:Connect(function(input) if input==dragInput and dragging then local delta=input.Position-dragStart if math.abs(delta.X)>10 or math.abs(delta.Y)>10 then wasDragged=true end frame.Position=UDim2.new(startPos.X.Scale,startPos.X.Offset+delta.X,startPos.Y.Scale,startPos.Y.Offset+delta.Y) end end) end
+local function CreateToggle(parent,text,default,callback) local Frame=Create("Frame",{Size=UDim2.new(1,0,0,24),BackgroundTransparency=1,Parent=parent}) Create("TextLabel",{Size=UDim2.new(0.72,0,1,0),BackgroundTransparency=1,Text=text,TextColor3=Colors.Text,TextSize=11,Font=Enum.Font.SourceSans,TextXAlignment=Enum.TextXAlignment.Left,Parent=Frame}) local ToggleBg=Create("Frame",{Size=UDim2.new(0,36,0,18),Position=UDim2.new(1,-36,0.5,-9),BackgroundColor3=default and Colors.Accent or Colors.ToggleOff,Parent=Frame}) AddCorner(ToggleBg,9) local Dot=Create("Frame",{Size=UDim2.new(0,14,0,14),Position=default and UDim2.new(1,-16,0.5,-7) or UDim2.new(0,2,0.5,-7),BackgroundColor3=Colors.Text,Parent=ToggleBg}) AddCorner(Dot,7) local Btn=Create("TextButton",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,Text="",Parent=Frame}) local isToggled=default local function setState(v) isToggled=v TweenService:Create(ToggleBg,TweenInfo.new(0.15),{BackgroundColor3=isToggled and Colors.Accent or Colors.ToggleOff}):Play() TweenService:Create(Dot,TweenInfo.new(0.15),{Position=isToggled and UDim2.new(1,-16,0.5,-7) or UDim2.new(0,2,0.5,-7)}):Play() if callback then pcall(callback,isToggled) end end Btn.MouseButton1Click:Connect(function() setState(not isToggled) end) return{Set=setState,Get=function() return isToggled end} end
+local function CreateStepper(parent,text,initialValue,stepSize,minVal,maxVal,callback,formatter,compact) local height=compact and 20 or 24 local Frame=Create("Frame",{Size=UDim2.new(1,0,0,height),BackgroundTransparency=1,Parent=parent}) Create("TextLabel",{Size=UDim2.new(0.5,0,1,0),BackgroundTransparency=1,Text=text,TextColor3=Colors.Text,TextSize=compact and 9 or 10,Font=Enum.Font.SourceSans,TextXAlignment=Enum.TextXAlignment.Left,Parent=Frame}) local w=compact and 90 or 92 local btnW=compact and 22 or 24 local BtnContainer=Create("Frame",{Size=UDim2.new(0,w,0,compact and 16 or 18),Position=UDim2.new(1,-w,0.5,compact and -8 or -9),BackgroundColor3=Colors.ToggleOff,Parent=Frame}) AddCorner(BtnContainer,4) local MinusBtn=Create("TextButton",{Size=UDim2.new(0,btnW,1,0),BackgroundColor3=Color3.fromRGB(30,15,50),Text="-",TextColor3=Colors.Text,TextSize=compact and 12 or 14,Font=Enum.Font.SourceSansBold,Parent=BtnContainer}) AddCorner(MinusBtn,4) local ValueLbl=Create("TextLabel",{Size=UDim2.new(0,w-btnW*2,1,0),Position=UDim2.new(0,btnW,0,0),BackgroundTransparency=1,Text=formatter and formatter(initialValue) or tostring(initialValue),TextColor3=Colors.Accent,TextSize=compact and 9 or 10,Font=Enum.Font.SourceSansBold,Parent=BtnContainer}) local PlusBtn=Create("TextButton",{Size=UDim2.new(0,btnW,1,0),Position=UDim2.new(1,-btnW,0,0),BackgroundColor3=Color3.fromRGB(30,15,50),Text="+",TextColor3=Colors.Text,TextSize=compact and 12 or 14,Font=Enum.Font.SourceSansBold,Parent=BtnContainer}) AddCorner(PlusBtn,4) local currentValue=initialValue local function norm(v) if stepSize>=1 then return math.floor(v+0.5) end local p=1/stepSize return math.floor(v*p+0.5)/p end local function Update(nv) currentValue=norm(math.clamp(nv,minVal,maxVal)) ValueLbl.Text=formatter and formatter(currentValue) or tostring(currentValue) if callback then pcall(callback,currentValue) end end MinusBtn.MouseButton1Click:Connect(function() Update(currentValue-stepSize) end) PlusBtn.MouseButton1Click:Connect(function() Update(currentValue+stepSize) end) return{Set=Update,Get=function() return currentValue end} end
+local function CreateTextInput(parent,labelText,initialValue,callback) local Frame=Create("Frame",{Size=UDim2.new(1,0,0,24),BackgroundTransparency=1,Parent=parent}) Create("TextLabel",{Size=UDim2.new(0.4,0,1,0),BackgroundTransparency=1,Text=labelText,TextColor3=Colors.Text,TextSize=10,Font=Enum.Font.SourceSans,TextXAlignment=Enum.TextXAlignment.Left,Parent=Frame}) local box=Create("TextBox",{Size=UDim2.new(0.6,-10,0,18),Position=UDim2.new(0.4,5,0.5,-9),BackgroundColor3=Colors.ToggleOff,Text=initialValue or "",TextColor3=Colors.Text,TextSize=10,Font=Enum.Font.SourceSans,PlaceholderText="Name1, Name2",ClearTextOnFocus=false,Parent=Frame}) AddCorner(box,4) box.FocusLost:Connect(function() if callback then pcall(callback,box.Text) end end) end
+local function CreatePalette(parent,labelText,initialColor,callback) local Frame=Create("Frame",{Size=UDim2.new(1,0,0,24),BackgroundTransparency=1,Parent=parent,ZIndex=2}) Create("TextLabel",{Size=UDim2.new(0.7,0,1,0),BackgroundTransparency=1,Text=labelText or "Color",TextColor3=Colors.Text,TextSize=11,Font=Enum.Font.SourceSans,TextXAlignment=Enum.TextXAlignment.Left,Parent=Frame,ZIndex=2}) local swatch=Create("Frame",{Size=UDim2.new(0,20,0,20),Position=UDim2.new(1,-20,0.5,-10),BackgroundColor3=initialColor,BorderSizePixel=0,Parent=Frame,ZIndex=20}) AddCorner(swatch,3) AddStroke(swatch,Colors.Text,1,0.5) local btn=Create("TextButton",{Size=UDim2.new(0,20,0,20),Position=UDim2.new(1,-20,0.5,-10),BackgroundTransparency=1,Text="",Parent=Frame,ZIndex=21}) local palette=Create("Frame",{Size=UDim2.new(0,220,0,90),BackgroundColor3=Colors.Panel,BorderSizePixel=0,Visible=false,ZIndex=200,Parent=ScreenGui}) AddCorner(palette,8) AddStroke(palette,Colors.Accent,1,0.4) Create("UIPadding",{PaddingTop=UDim.new(0,5),PaddingLeft=UDim.new(0,5),PaddingRight=UDim.new(0,5),PaddingBottom=UDim.new(0,5),Parent=palette}) Create("UIGridLayout",{CellSize=UDim2.new(0,38,0,38),CellPadding=UDim.new(0,4),Parent=palette}) for _,col in ipairs(PALETTE_COLORS) do local cs=Create("TextButton",{Size=UDim2.new(0,0,0,0),BackgroundColor3=col,BorderSizePixel=0,Text="",Parent=palette,ZIndex=201}) AddCorner(cs,4) AddStroke(cs,Colors.Text,1,0.6) cs.MouseButton1Click:Connect(function() swatch.BackgroundColor3=col palette.Visible=false if callback then pcall(callback,col) end end) end table.insert(AllPalettes,palette) btn.MouseButton1Click:Connect(function() if palette.Visible then palette.Visible=false else closeAllPalettes() local abs=swatch.AbsolutePosition local sz=swatch.AbsoluteSize palette.Position=UDim2.new(0,abs.X-196,0,abs.Y+sz.Y+4) palette.Visible=true end end) end
+
+local LoadingScreen=Create("Frame",{Size=UDim2.new(0,500,0,300),Position=UDim2.new(0.5,-250,0.5,-150),BackgroundColor3=Colors.Background,BorderSizePixel=0,ZIndex=10,Parent=ScreenGui}) AddCorner(LoadingScreen,12) AddStroke(LoadingScreen,Colors.Accent,2,0.5)
+Create("TextLabel",{Size=UDim2.new(1,0,0,30),Position=UDim2.new(0,0,0.55,0),BackgroundTransparency=1,Text="A S T R A",TextColor3=Colors.Text,TextSize=28,Font=Enum.Font.SourceSansBold,ZIndex=11,Parent=LoadingScreen})
+local MainMenu task.spawn(function() task.wait(1) pcall(function() LoadingScreen.Visible=false if MainMenu then MainMenu.Visible=true end end) end)
+MainMenu=Create("Frame",{Size=UDim2.new(0,500,0,300),Position=UDim2.new(0.5,-250,0.5,-150),BackgroundColor3=Colors.Background,BorderSizePixel=0,Visible=false,ZIndex=1,Parent=ScreenGui}) AddCorner(MainMenu,12) AddStroke(MainMenu,Colors.Accent,1,0.5)
+local TopBar=Create("Frame",{Size=UDim2.new(1,0,0,40),BackgroundTransparency=1,ZIndex=3,Parent=MainMenu}) MakeDraggable(MainMenu,TopBar) Create("TextLabel",{Size=UDim2.new(0,150,1,0),Position=UDim2.new(0,15,0,0),BackgroundTransparency=1,Text="Astra Lite",TextColor3=Colors.Text,TextSize=14,Font=Enum.Font.SourceSansBold,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=3,Parent=TopBar})
+local CloseBtn=Create("TextButton",{Size=UDim2.new(0,40,0,40),Position=UDim2.new(1,-40,0,0),BackgroundTransparency=1,Text="x",TextColor3=Colors.Text,TextSize=24,Font=Enum.Font.SourceSansBold,ZIndex=3,Parent=TopBar})
+local MenuContainer=Create("Frame",{Size=UDim2.new(0,200,0,200),Position=UDim2.new(1,-220,0.5,-100),BackgroundTransparency=1,ZIndex=3,Parent=MainMenu}) Create("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder,HorizontalAlignment=Enum.HorizontalAlignment.Center,Parent=MenuContainer})
+local function CreateMenuButton(text,isPrimary) local btn=Create("TextButton",{Size=UDim2.new(1,0,0,45),BackgroundColor3=isPrimary and Colors.Accent or Color3.fromRGB(30,15,50),Text=text,TextColor3=Colors.Text,TextSize=15,Font=Enum.Font.SourceSansBold,AutoButtonColor=false,ZIndex=4,Parent=MenuContainer}) AddCorner(btn,8) return btn end
+local PlayBtn=CreateMenuButton("Play",true) local UnloadBtn=CreateMenuButton("Unload",false)
+
+local FeaturesMenu=Create("Frame",{Size=UDim2.new(0,500,0,300),Position=MainMenu.Position,BackgroundColor3=Colors.Background,BorderSizePixel=0,Visible=false,ZIndex=5,Parent=ScreenGui}) AddCorner(FeaturesMenu,12) AddStroke(FeaturesMenu,Colors.Accent,1,0.5)
+local FeatTopBar=Create("Frame",{Size=UDim2.new(1,0,0,40),BackgroundTransparency=1,ZIndex=6,Parent=FeaturesMenu}) MakeDraggable(FeaturesMenu,FeatTopBar)
+local FeatCloseBtn=Create("TextButton",{Size=UDim2.new(0,30,0,30),Position=UDim2.new(1,-35,0,5),BackgroundColor3=Color3.fromRGB(40,20,60),Text="x",TextColor3=Colors.Text,TextSize=18,Font=Enum.Font.SourceSansBold,AutoButtonColor=false,ZIndex=6,Parent=FeatTopBar}) AddCorner(FeatCloseBtn,6) FeatCloseBtn.MouseButton1Click:Connect(function() closeAllPalettes() FeaturesMenu.Visible=false end)
+local FeatTabContainer=Create("Frame",{Size=UDim2.new(0,100,1,-55),Position=UDim2.new(0,15,0,42),BackgroundTransparency=1,ZIndex=6,Parent=FeaturesMenu}) Create("UIListLayout",{Padding=UDim.new(0,3),Parent=FeatTabContainer})
+local FeatContentContainer=Create("Frame",{Size=UDim2.new(1,-130,1,-55),Position=UDim2.new(0,120,0,42),BackgroundTransparency=1,ZIndex=6,Parent=FeaturesMenu})
+local FeatPages={} local function SwitchFeatTab(pageName) closeAllPalettes() for name,frame in pairs(FeatPages) do frame.Visible=(name==pageName) end for _,child in pairs(FeatTabContainer:GetChildren()) do if child:IsA("TextButton") then child.BackgroundColor3=(child.Text==pageName) and Color3.fromRGB(60,30,100) or Color3.fromRGB(25,12,40) end end end
+local function CreateFeatTabPage(name,isGrid) local btn=Create("TextButton",{Size=UDim2.new(1,0,0,28),BackgroundColor3=Color3.fromRGB(25,12,40),Text=name,TextColor3=Colors.TextDim,TextSize=12,Font=Enum.Font.SourceSansSemibold,AutoButtonColor=false,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=6,Parent=FeatTabContainer}) Create("UIPadding",{PaddingLeft=UDim.new(0,8),Parent=btn}) AddCorner(btn,5) btn.MouseButton1Click:Connect(function() SwitchFeatTab(name) end) local container if isGrid then container=Create("Frame",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,Visible=false,Parent=FeatContentContainer}) Create("UIGridLayout",{CellSize=UDim2.new(0.5,-2,0,24),CellPadding=UDim.new(0,3),Parent=container}) else container=Create("ScrollingFrame",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=6,ScrollBarImageColor3=Colors.Accent,CanvasSize=UDim2.new(0,0,0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,Visible=false,Parent=FeatContentContainer}) Create("UIListLayout",{Padding=UDim.new(0,3),Parent=container}) end FeatPages[name]=container return container end
+
+local EspTab=CreateFeatTabPage("ESP",true) local AimbotTab=CreateFeatTabPage("Aimbot",false) local MoveTab=CreateFeatTabPage("Movement",false) local MiscTab=CreateFeatTabPage("Misc",false)
+
+CreateToggle(EspTab,"Enable ESP",false,function(v) espCfg.enabled=v if v then for _,plr in ipairs(Players:GetPlayers()) do if plr~=LocalPlayer then createESPForPlayer(plr) end end end end)
+CreateToggle(EspTab,"Team Check",true,function(v) espCfg.teamCheck=v end) CreateToggle(EspTab,"Corner ESP",true,function(v) espCfg.corner=v end) CreateToggle(EspTab,"Direction Arrow",true,function(v) espCfg.arrow=v end)
+CreateToggle(EspTab,"Name ESP",false,function(v) espCfg.name=v end) CreateToggle(EspTab,"Distance ESP",true,function(v) espCfg.distance=v end) CreateToggle(EspTab,"Health ESP",true,function(v) espCfg.health=v end)
+CreateToggle(EspTab,"Chams (Highlight)",false,function(v) chamsCfg.enabled=v refreshChamsAll() end)
+CreatePalette(EspTab,"Chams Color",chamsCfg.color,function(c) chamsCfg.color=c for _,hl in pairs(chamsCfg.instances) do if hl and hl.Parent then pcall(function() hl.FillColor=c hl.OutlineColor=c end) end end end)
+CreateStepper(EspTab,"Max Dist",espCfg.maxDist,100,100,10000,function(v) espCfg.maxDist=v end)
+CreateStepper(EspTab,"Box Mini",espCfg.boxMini,5,20,200,function(v) espCfg.boxMini=v end) CreateStepper(EspTab,"Box Max",espCfg.boxMax,5,20,200,function(v) espCfg.boxMax=v end)
+
+CreateToggle(AimbotTab,"Enable Aimbot",false,function(v) aimCfg.enabled=v if not v then lockedChar=nil end end)
+CreateToggle(AimbotTab,"Target Hub",true,function(v) targetHubCfg.enabled=v end)
+CreateToggle(AimbotTab,"Team Check",true,function(v) aimCfg.teamCheck=v end) CreateToggle(AimbotTab,"Ignore Dead",true,function(v) aimCfg.ignoreDead=v end) CreateToggle(AimbotTab,"Ignore Animals",true,function(v) aimCfg.ignoreAnimals=v end)
+CreateTextInput(AimbotTab,"Whitelist (csv)","",function(str) table.clear(teamWhitelist) for name in string.gmatch(str,"[^,%s]+") do if #name>0 then teamWhitelist[name]=true end end end)
+CreateToggle(AimbotTab,"Wall Check",true,function(v) aimCfg.wallCheck=v end)
+CreateStepper(AimbotTab,"FOV Radius",aimCfg.fovRadius,10,10,800,function(v) aimCfg.fovRadius=v end)
+CreateToggle(AimbotTab,"Head Hitbox",false,function(v) hitboxCfg.enabled=v refreshHitboxAll() end)
+CreateStepper(AimbotTab,"Hitbox Scale",hitboxCfg.scale,0.5,1.5,6.0,function(v) hitboxCfg.scale=v if hitboxCfg.enabled then refreshHitboxAll() end end,function(v) return string.format("%.1fx",v) end)
+
+local ballisticFrame=Create("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,Visible=false,Parent=AimbotTab}) Create("UIListLayout",{Padding=UDim.new(0,3),Parent=ballisticFrame})
+local WeaponStatusFrame=Create("Frame",{Size=UDim2.new(1,0,0,24),BackgroundColor3=Color3.fromRGB(25,12,40),Parent=ballisticFrame}) AddCorner(WeaponStatusFrame,5)
+local WeaponLabel=Create("TextLabel",{Size=UDim2.new(1,-10,1,0),Position=UDim2.new(0,5,0,0),BackgroundTransparency=1,Text="[W] Weapon: searching...",TextColor3=Colors.AccentGlow,TextSize=12,Font=Enum.Font.SourceSansBold,Parent=WeaponStatusFrame})
+CreateToggle(AimbotTab,"Ballistic Prediction",true,function(v) aimCfg.ballistic=v ballisticFrame.Visible=v end)
+CreateToggle(AimbotTab,"Lead Target",true,function(v) aimCfg.leadTarget=v end)
+
+local function makeDetailedGroup(parent,rangeStart,rangeEnd,keys) local btn=Create("TextButton",{Size=UDim2.new(1,0,0,22),BackgroundColor3=Color3.fromRGB(35,20,55),Text="> Show "..rangeStart.."-"..rangeEnd,TextColor3=Colors.AccentGlow,TextSize=10,Font=Enum.Font.SourceSansBold,Parent=parent}) AddCorner(btn,4) local sub=Create("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,Visible=false,Parent=parent}) Create("UIListLayout",{Padding=UDim.new(0,3),Parent=sub}) for _,d in ipairs(keys) do ballisticSteppers[d]=CreateStepper(sub,"Lift @ "..d.."m",aimCfg.ballisticTable[d] or 0,0.10,0,50,function(v) aimCfg.ballisticTable[d]=v end,function(v) return string.format("%.2f",v) end,true) end btn.MouseButton1Click:Connect(function() sub.Visible=not sub.Visible btn.Text=sub.Visible and ("v Hide "..rangeStart.."-"..rangeEnd) or ("> Show "..rangeStart.."-"..rangeEnd) end) end
+ballisticSteppers[100]=CreateStepper(ballisticFrame,"Lift @ 100m",aimCfg.ballisticTable[100],0.10,0,50,function(v) aimCfg.ballisticTable[100]=v end,function(v) return string.format("%.2f",v) end,true)
+makeDetailedGroup(ballisticFrame,110,190,{110,120,130,140,150,160,170,180,190}) ballisticSteppers[200]=CreateStepper(ballisticFrame,"Lift @ 200m",aimCfg.ballisticTable[200],0.10,0,50,function(v) aimCfg.ballisticTable[200]=v end,function(v) return string.format("%.2f",v) end,true)
+makeDetailedGroup(ballisticFrame,210,290,{210,220,230,240,250,260,270,280,290}) ballisticSteppers[300]=CreateStepper(ballisticFrame,"Lift @ 300m",aimCfg.ballisticTable[300],0.10,0,50,function(v) aimCfg.ballisticTable[300]=v end,function(v) return string.format("%.2f",v) end,true)
+makeDetailedGroup(ballisticFrame,310,390,{310,320,330,340,350,360,370,380,390}) ballisticSteppers[400]=CreateStepper(ballisticFrame,"Lift @ 400m",aimCfg.ballisticTable[400],0.10,0,50,function(v) aimCfg.ballisticTable[400]=v end,function(v) return string.format("%.2f",v) end,true)
+makeDetailedGroup(ballisticFrame,410,490,{410,420,430,440,450,460,470,480,490})
+for _,d in ipairs({500,600,700,800,900,1000}) do ballisticSteppers[d]=CreateStepper(ballisticFrame,"Lift @ "..d.."m",aimCfg.ballisticTable[d],0.10,0,50,function(v) aimCfg.ballisticTable[d]=v end,function(v) return string.format("%.2f",v) end,true) end
+local SaveBallisticBtn=Create("TextButton",{Size=UDim2.new(1,0,0,26),BackgroundColor3=Color3.fromRGB(30,100,50),Text="[SAVE] Ballistic Table",TextColor3=Colors.Text,TextSize=11,Font=Enum.Font.SourceSansBold,Parent=ballisticFrame}) AddCorner(SaveBallisticBtn,5)
+local function getCurrentWeaponName() local char=LocalPlayer.Character if not char then return nil end local tool=char:FindFirstChildOfClass("Tool") return tool and tool.Name or nil end
+local function updateWeaponLabel() if not currentWeapon then WeaponLabel.Text="[W] Weapon: not equipped" WeaponLabel.TextColor3=Color3.fromRGB(255,180,100) else WeaponLabel.Text="[W] Weapon: "..currentWeapon WeaponLabel.TextColor3=Color3.fromRGB(120,180,255) end end
+
+CreateToggle(MoveTab,"Speed Hack",false,function(on) speedCfg.enabled=on if on then task.spawn(function() while running and speedCfg.enabled do task.wait(0.03) local c=LocalPlayer.Character local h=c and c:FindFirstChildOfClass("Humanoid") if h and h.Health>0 then h.WalkSpeed=16*(1+(speedCfg.value-8.0)*0.5) end end end) end end)
+CreateStepper(MoveTab,"Speed Value",8.0,0.1,8.0,8.5,function(v) speedCfg.value=v end,function(v) return string.format("%.1f",v) end)
+CreateToggle(MoveTab,"Jump Power Boost",false,function(on) jumpCfg.enabled=on local char=LocalPlayer.Character local hum=char and char:FindFirstChildOfClass("Humanoid") if hum then if on then hum.UseJumpPower=true hum.JumpPower=50+jumpCfg.boost else hum.JumpPower=50 end end end)
+CreateStepper(MoveTab,"Jump Boost (+)",15,5,5,20,function(v) jumpCfg.boost=v end)
+
+-- ТОЛЬКО FULL BRIGHT + NO FOG И ANTI LAG В MISC
+CreateToggle(MiscTab,"Full Bright + No Fog",false,function(v)
+    brightCfg.enabled=v
+    if v then
+        task.spawn(function()
+            while running and brightCfg.enabled do
+                Lighting.Brightness=3
+                Lighting.Ambient=Color3.fromRGB(255,255,255)
+                Lighting.OutdoorAmbient=Color3.fromRGB(255,255,255)
+                Lighting.ClockTime=12
+                Lighting.GlobalShadows=false
+                Lighting.FogStart=0
+                Lighting.FogEnd=1000000000
+                task.wait() -- каждый кадр
+            end
+        end)
+    end
+end)
+CreateToggle(MiscTab,"Anti-Lag (Убрать траву)",false,function(v)
+    antiLagCfg.enabled=v
+    if v then
+        task.spawn(function()
+            pcall(function() local terrain=Workspace:FindFirstChildOfClass("Terrain") if terrain then terrain.Decoration=false end end)
+            local all=Workspace:GetDescendants()
+            for i=1,#all do pcall(processAntiLagObject,all[i]) end
+        end)
+        if not antiLagCfg.conns.desc then
+            antiLagCfg.conns.desc=Workspace.DescendantAdded:Connect(function(obj) if antiLagCfg.enabled then task.defer(function() pcall(processAntiLagObject,obj) end) end end)
+        end
+    else
+        if antiLagCfg.conns.desc then antiLagCfg.conns.desc:Disconnect() antiLagCfg.conns.desc=nil end
+    end
+end)
+local UnloadScriptBtn=Create("TextButton",{Size=UDim2.new(1,0,0,34),BackgroundColor3=Color3.fromRGB(220,20,20),Text="[!] UNLOAD SCRIPT [!]",TextColor3=Colors.Text,TextSize=12,Font=Enum.Font.SourceSansBold,Parent=MiscTab}) AddCorner(UnloadScriptBtn,5)
+UnloadScriptBtn.MouseButton1Click:Connect(function() running=false pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP_NAME) end) if ScreenGui then ScreenGui:Destroy() end end)
+
+Players.PlayerAdded:Connect(function(plr) if espCfg.enabled then createESPForPlayer(plr) end end)
+Players.PlayerRemoving:Connect(function(plr) removeESPForPlayer(plr) end)
+
+RunService:BindToRenderStep(RENDER_STEP_NAME,Enum.RenderPriority.Last.Value,function()
+    local now=tick()
+    if fovCircle and camera then fovCircle.Visible=aimCfg.enabled fovCircle.Position=camera.ViewportSize*0.5 fovCircle.Radius=aimCfg.fovRadius end
+    pcall(updateESP)
+    if not aimCfg.enabled then lockedChar=nil return end
+    if not camera then return end
+    if lockedChar then
+        if not lockedChar:IsDescendantOf(workspace) then lockedChar=nil
+        else local lh=safeHumanoid(lockedChar) if not lh or (aimCfg.ignoreDead and isDeadTarget(lh)) then lockedChar=nil else local lp=getAimPos(lockedChar) if not lp then lockedChar=nil end end end
+    end
+    if not lockedChar and now-lastAcquireTime>=0.03 then lastAcquireTime=now lockedChar=acquireTarget() end
+    if not lockedChar then return end
+    local aimPos=calculateAimPos(lockedChar)
+    if not aimPos then return end
+    local origin=camera.CFrame.Position local dir=aimPos-origin if dir.Magnitude<0.01 then return end
+    if aimCfg.wallCheck then local headP=lockedChar:FindFirstChild("Head") or getCharRoot(lockedChar) if not isVisible(headP,lockedChar,dir.Magnitude) then lockedChar=nil return end end
+    camera.CFrame=CFrame.lookAt(origin,origin+dir.Unit)
+end)
+
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function() camera=Workspace.CurrentCamera end)
+PlayBtn.MouseButton1Click:Connect(function() closeAllPalettes() Played=true MainMenu.Visible=false FeaturesMenu.Visible=true SwitchFeatTab("ESP") end)
+CloseBtn.MouseButton1Click:Connect(function() running=false pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP_NAME) end) if ScreenGui then ScreenGui:Destroy() end end)
+UnloadBtn.MouseButton1Click:Connect(function() running=false pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP_NAME) end) if ScreenGui then ScreenGui:Destroy() end end)
